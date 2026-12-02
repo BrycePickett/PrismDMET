@@ -64,7 +64,17 @@ def _build_pmol_with_ghosts(mol, minao=None):
     pmol.spin    = 0
     pmol.charge  = 0
     pmol.verbose = 0
-    pmol.build(dump_input=False, parse_arg=False, basis=minao)
+    try:
+        pmol.build(dump_input=False, parse_arg=False, basis=minao)
+    except RuntimeError:
+        # spin=0 is only valid when the reference basis happens to hold an even electron count.
+        # It does not for every cluster: dropping the zero-basis ECP atoms and using pseudopotential
+        # valence counts can leave an odd total (e.g. a defect-free Cu2O cluster with an odd number
+        # of Cu). pmol is a reference-BASIS container only -- it is consumed via ao_labels(),
+        # nao_nr() and overlap integrals, never through its electron count -- so the parity here is
+        # bookkeeping, not physics.
+        pmol.spin = 1
+        pmol.build(dump_input=False, parse_arg=False, basis=minao)
     return pmol
 
 def _iao_with_pmol(mol, ao2occ, pmol):
