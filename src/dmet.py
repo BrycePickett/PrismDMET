@@ -1278,7 +1278,8 @@ class DMET:
         """Write natural transition orbitals for a state-to-state transition (SA-CASSCF/QD-NEVPT2).
 
         SVD of the transition 1-RDM gives hole/particle NTO pairs (PRISM convention),
-        back-transformed to real AOs.
+        back-transformed to real AOs. Same-spin transitions use the spin-summed transition 1-RDM;
+        transitions between different total spins use its alpha - beta component.
 
         Args:
             filename: output path (molden file, or cube basename).
@@ -1292,6 +1293,7 @@ class DMET:
             (weights, C_hole, C_particle). Requires a CASSCF or QD-NEVPT2 run first.
         """
         import pyscf.fci.direct_spin1 as fci_spin1
+        from pyscf.fci import spin_op
         if self.qdnevpt2_results:
             if impnumber >= len( self.qdnevpt2_results ):
                 raise IndexError( f"dump_ntos: impnumber={impnumber} out of range." )
@@ -1316,7 +1318,11 @@ class DMET:
         if initial_state >= len(ci) or target_state >= len(ci):
             raise ValueError( f"dump_ntos: state index out of range (nstates={len(ci)})." )
 
-        tdm = fci_spin1.trans_rdm1( ci[target_state], ci[initial_state], ncas, nelecas )
+        # A spin-free transition density vanishes between different total spins; use alpha - beta there.
+        tdm_a, tdm_b = fci_spin1.trans_rdm1s( ci[target_state], ci[initial_state], ncas, nelecas )
+        mult_i = spin_op.spin_square0( ci[initial_state], ncas, nelecas )[1]
+        mult_t = spin_op.spin_square0( ci[target_state], ncas, nelecas )[1]
+        tdm = tdm_a - tdm_b if abs( mult_t - mult_i ) > 0.5 else tdm_a + tdm_b
         U, s, Vh = np.linalg.svd( tdm, full_matrices=False )
         weights  = s ** 2
         omega    = np.sum( weights )
@@ -1324,7 +1330,8 @@ class DMET:
         pr       = 1.0 / ( np.sum( w_norm ** 2 ) + 1e-30 )
         entropy  = -np.sum( w_norm * np.log( w_norm + 1e-16 ) )
 
-        print( f"NTOs S{initial_state} -> S{target_state} (impurity {impnumber}):" )
+        print( f"NTOs S{initial_state} -> S{target_state} (impurity {impnumber}), "
+               f"2S+1 {mult_i:.2f} -> {mult_t:.2f}, {'alpha - beta' if abs( mult_t - mult_i ) > 0.5 else 'spin-summed'} density:" )
         print( f"  Singular values:         {np.round(s, 6).tolist()}" )
         print( f"  Weights (s^2):           {np.round(weights, 6).tolist()}" )
         print( f"  Sum of weights (Omega):  {omega:.6f}" )
