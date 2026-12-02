@@ -780,8 +780,12 @@ class DMET:
             'sa_weights'        : self.sa_weights,
             'cas_select'        : self.cas_select,
             'ao_labels'         : self.ao_labels,
-            'ao_mol_dumps'      : self.ints.mol.dumps() if _is_avas_like else None,
-            'ao2eo'             : (self.ints.ao2loc @ loc_2_dmet[:, :norb_in_imp]) if _is_avas_like else None,
+            # Always supplied: the AO->embedded transform is what lets a caller build an embedded
+            # reference from AO-basis orbitals (e.g. a UKS spin channel, or UHF natural orbitals),
+            # or analyse embedded orbitals in the AO basis. Previously gated on avas-like selectors,
+            # which left no route to either. Cost is one matmul plus a Mole dump.
+            'ao_mol_dumps'      : self.ints.mol.dumps(),
+            'ao2eo'             : self.ints.ao2loc @ loc_2_dmet[:, :norb_in_imp],
             'avas_threshold'    : self.avas_threshold,
             'spade_gap_tol'     : self.spade_gap_tol,
             'spade_n_fallback'  : self.spade_n_fallback,
