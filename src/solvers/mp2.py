@@ -58,6 +58,9 @@ def solve( const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf, chempot_imp=0.0
         TwoRDM_loc = np.einsum('ck,abkl->abcl', mf.mo_coeff, TwoRDM_loc)
         TwoRDM_loc = np.einsum('dl,abcl->abcd', mf.mo_coeff, TwoRDM_loc)
     
+    # dmet_tei is eightfold-packed; the impurity energy contracts over all four indices.
+    tei = ao2mo.restore(1, tei, norb)
+
     # Half-projector: 0.5*(oei + fock) avoids double-counting JK.
     impurity_energy = const
     impurity_energy += 0.5 * np.einsum( 'ij,ij->', one_rdm_loc[:nimp,:], oei[:nimp,:] + fock[:nimp,:] )

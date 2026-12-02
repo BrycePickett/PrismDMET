@@ -1,5 +1,5 @@
 import numpy as np
-from pyscf import fci
+from pyscf import ao2mo, fci
 from ..utils import silent_stdout, nullcontext
 
 def solve( const, oei, fock, tei, norb, nel, nimp, chempot_imp=0.0, printoutput=False ):
@@ -20,10 +20,14 @@ def solve( const, oei, fock, tei, norb, nel, nimp, chempot_imp=0.0, printoutput=
         cisolver.verbose = 0
         cisolver.max_cycle = 200
         cisolver.conv_tol = 1e-12
-        EnergyFCI, FCIvector = cisolver.kernel( fock_copy, tei, norb, fci_nel, ecore=const )
+        EnergyFCI, FCIvector = cisolver.kernel(
+            fock_copy, ao2mo.restore(1, tei, norb), norb, fci_nel, ecore=const )
         two_rdm = cisolver.make_rdm2( FCIvector, norb, fci_nel )
 
     one_rdm = np.einsum( 'ijkk->ij', two_rdm ) / ( nel - 1 )
+
+    # dmet_tei is eightfold-packed; the impurity energy contracts over all four indices.
+    tei = ao2mo.restore(1, tei, norb)
 
     impurity_energy = const
     impurity_energy += 0.5 * np.einsum( 'ij,ij->', one_rdm[:nimp,:], oei[:nimp,:] + fock[:nimp,:] )

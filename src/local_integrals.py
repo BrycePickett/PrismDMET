@@ -248,10 +248,12 @@ class LocalIntegrals:
         return 2 * np.dot(eigvecs[:, :numPairs], eigvecs[:, :numPairs].T)
 
     def dmet_tei(self, loc_2_dmet, numAct):
+        # Eightfold-packed, same form as mf._eri. Unpack with ao2mo.restore(1, ...) for a full
+        # four-index contraction.
         if not self.ERIinMEM:
             transfo = np.dot(self.ao2loc, loc_2_dmet[:, :numAct])
-            return ao2mo.outcore.full_iofree(self.mol, transfo, compact=False).reshape(
-                numAct, numAct, numAct, numAct)
-        return ao2mo.incore.full(
-            ao2mo.restore(8, self.activeERI, self.Norbs), loc_2_dmet[:, :numAct], compact=False
-        ).reshape(numAct, numAct, numAct, numAct)
+            return ao2mo.restore(
+                8, ao2mo.outcore.full_iofree(self.mol, transfo, compact=True), numAct)
+        return ao2mo.restore(8, ao2mo.incore.full(
+            ao2mo.restore(8, self.activeERI, self.Norbs), loc_2_dmet[:, :numAct], compact=True),
+            numAct)

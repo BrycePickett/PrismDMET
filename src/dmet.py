@@ -61,6 +61,7 @@ class DMET:
                   fragment_methods=None,
                   natorb_occ_thresh=0.02, natorb_max_superset=None,
                   deg_tol=1e-3, casci_conv_tol=1e-10,
+                  cas_solver='fci', dmrg_cas_kwargs=None,
                   **deprecated_kwargs ):
         """Construct a DMET driver.
 
@@ -163,6 +164,8 @@ class DMET:
         self.natorb_max_superset = natorb_max_superset  # cap on the natorb superset window size
         self.deg_tol             = deg_tol              # near-degenerate orbital energy tolerance
         self.casci_conv_tol      = casci_conv_tol       # natorb superset CASCI fcisolver.conv_tol
+        self.cas_solver          = cas_solver           # 'fci' or 'dmrg' (Block2 as the CAS solver)
+        self.dmrg_cas_kwargs     = dmrg_cas_kwargs or {}
         self.cas_results   = []   # populated by doexact() when method='CASSCF'
         self.dmrg_kwargs   = dmrg_kwargs or {}
         self.dmrg_results  = []   # populated by doexact() when method='DMRG'
@@ -786,6 +789,8 @@ class DMET:
             'natorb_max_superset' : self.natorb_max_superset,
             'deg_tol'             : self.deg_tol,
             'casci_conv_tol'      : self.casci_conv_tol,
+            'cas_solver'          : self.cas_solver,
+            'dmrg_cas_kwargs'     : self.dmrg_cas_kwargs,
             'embed_level_shift' : self.embed_level_shift,
             'rohf_stability'    : self.rohf_stability,
             'rohf_stability_max_iter' : self.rohf_stability_max_iter,

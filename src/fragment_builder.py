@@ -1,6 +1,7 @@
 """Per-fragment embedding Hamiltonian builder."""
 
 import numpy as np
+from pyscf import ao2mo
 
 
 class FragmentBuilder:
@@ -65,6 +66,8 @@ class FragmentBuilder:
         dmet_tei  = None if skip_tei else self._ints.dmet_tei(loc_2_dmet, norb_in_imp)
 
         if self._NI_hack:
+            # dmet_tei is eightfold-packed; unpack to zero individual elements below.
+            dmet_tei = ao2mo.restore(1, dmet_tei, norb_in_imp)
             dmet_tei[:, :, :, num_imp_orbs:] = 0.0
             dmet_tei[:, :, num_imp_orbs:, :] = 0.0
             dmet_tei[:, num_imp_orbs:, :, :] = 0.0

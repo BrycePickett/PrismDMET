@@ -177,6 +177,8 @@ def _rotate_rdms_to_local(mf, pyscf_rdm1, pyscf_rdm2):
 def _compute_impurity_energy(const, fock_copy, oei, tei, nimp,
                               pyscf_rdm1, pyscf_rdm2, fock, chempot_imp,
                               extra_energy=0.0):
+    # dmet_tei is eightfold-packed; the impurity energy contracts over all four indices.
+    tei = ao2mo.restore(1, tei, pyscf_rdm1.shape[0])
     E_imp = const \
           + 0.25  * np.einsum('ij,ij->',     pyscf_rdm1[:nimp,:],     fock[:nimp,:] + oei[:nimp,:]) \
           + 0.25  * np.einsum('ij,ij->',     pyscf_rdm1[:,:nimp],     fock[:,:nimp] + oei[:,:nimp]) \

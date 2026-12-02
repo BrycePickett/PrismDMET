@@ -20,6 +20,7 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
           cas_spin=None, cas_spin_shift=0.2,
           natorb_occ_thresh=0.02, natorb_max_superset=None,
           deg_tol=1e-3, casci_conv_tol=1e-10,
+          cas_solver='fci', dmrg_cas_kwargs=None,
           **casscf_kwargs):
     '''Solve a DMET impurity problem at the CASSCF level. Returns (impurity_energy, rdm1, cas_results).'''
     if ncas is None:
@@ -39,6 +40,13 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
         assert nelecas <= nel, f"casscf::solve: nelecas ({nelecas}) cannot exceed nel ({nel})"
         assert (nel - nelecas) % 2 == 0, \
             "casscf::solve: (nel - nelecas) must be even (frozen core must be closed-shell)"
+
+    if cas_solver == 'dmrg' and sa_nstates > 1:
+        raise NotImplementedError(
+            "casscf::solve: cas_solver='dmrg' does not support pyscf state averaging "
+            "(sa_nstates > 1), which would wrap an MPS solver in state_average_. For multi-root "
+            "DMRG pass dmrg_cas_kwargs=dict(nroots=N) with sa_nstates=1: the solver then solves N "
+            "roots in one fixed orbital basis and exposes them as e_states / kets.")
 
     if sa_nstates > 1:
         if sa_weights is None:
@@ -103,9 +111,8 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
             dm_loc = np.dot(np.dot(mf.mo_coeff, np.diag(mf.mo_occ)), mf.mo_coeff.T)
 
         numPairs = nel // 2
-        fock_loc = (fock_copy
-                   + np.einsum('ijkl,ij->kl', tei, dm_loc)
-                   - 0.5 * np.einsum('ijkl,ik->jl', tei, dm_loc))
+        _vj, _vk = scf.hf.dot_eri_dm(ao2mo.restore(8, tei, norb), dm_loc, hermi=1)
+        fock_loc = fock_copy + _vj - 0.5 * _vk
         eigvals = np.linalg.eigvalsh(fock_loc)
         eigvals.sort()
         print("casscf::solve : RHF homo-lumo gap =", eigvals[numPairs] - eigvals[numPairs - 1])
@@ -131,8 +138,15 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
         for key, val in casscf_kwargs.items():
             setattr(mc, key, val)
 
+        # Block2 DMRG as the CAS solver: mc.ci is then an MPS, so CAS RDMs must come from this
+        # solver rather than a pyscf FCI object (see the rdm1_cas/rdm2_cas block below).
+        _dmrg_solver = None
+        if cas_solver == 'dmrg':
+            from .block2_cas import DMRGCASSolver
+            _dmrg_solver = DMRGCASSolver(spin=_spin, **(dmrg_cas_kwargs or {}))
+            mc.fcisolver = _dmrg_solver
         # For ROHF+oei_s, swap the base FCI solver before state_average_ so the SA wrapper inherits direct_uhf.FCI (direct_spin1.FCI can't accept [h1e_a, h1e_b]).
-        if _use_rohf and oei_s is not None and not np.all(np.abs(oei_s) < 1e-8):
+        elif _use_rohf and oei_s is not None and not np.all(np.abs(oei_s) < 1e-8):
             _uhf_fci = pyscf_fci.direct_uhf.FCI()
             _uhf_fci.verbose = mc.fcisolver.verbose
             mc.fcisolver = _uhf_fci
@@ -190,6 +204,14 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
             for i, e in enumerate(e_states):
                 print(f"  State {i}: {e:.10f} Ha  (weight={sa_weights[i]:.4f})")
             print(f"  Weighted average: {e_tot:.10f} Ha")
+        elif _dmrg_solver is not None:
+            rdm1_cas, rdm2_cas = _dmrg_solver.make_rdm12(mc.ci, ncas, _nelecas_fci)
+            _dmrg_solver.compute_entanglement()
+            e_states = None
+            e_tot    = mc.e_tot
+            print(f"\ncasscf::solve : DMRG-CASSCF energy = {e_tot:.10f} Ha")
+            print(f"  ncore={ncore}, ncas={ncas}, nelecas={nelecas}, "
+                  f"discarded_weight={_dmrg_solver.discarded_weight}")
         else:
             rdm1_cas, rdm2_cas = ci_solver_base.make_rdm12(mc.ci, ncas, _nelecas_fci)
             e_states = None
@@ -199,43 +221,38 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
 
         nmo = mf.mo_coeff.shape[1]
         dm1_mo = np.zeros((nmo, nmo))
-        dm2_mo = np.zeros((nmo, nmo, nmo, nmo))
-
-        for i in range(ncore):
-            dm1_mo[i, i] = 2.0
-            for j in range(ncore):
-                dm2_mo[i, i, j, j] += 4.0
-                dm2_mo[i, j, j, i] -= 2.0
-            for p in range(ncas):
-                for q in range(ncas):
-                    dm2_mo[i, i, ncore+p, ncore+q] += 2.0 * rdm1_cas[p, q]
-                    dm2_mo[ncore+p, ncore+q, i, i] += 2.0 * rdm1_cas[p, q]
-                    dm2_mo[i, ncore+q, ncore+p, i] -= rdm1_cas[p, q]
-                    dm2_mo[ncore+p, i, i, ncore+q] -= rdm1_cas[p, q]
-
-        # Active (CAS) orbitals
+        dm1_mo[np.diag_indices(ncore)] = 2.0
         dm1_mo[ncore:ncore+ncas, ncore:ncore+ncas] = rdm1_cas
-        dm2_mo[ncore:ncore+ncas, ncore:ncore+ncas,
-               ncore:ncore+ncas, ncore:ncore+ncas] = rdm2_cas
 
         print(f"casscf::solve : Full-space 1-RDM trace = {np.trace(dm1_mo):.6f}")
 
         # Rotate from MO basis to local dmet orbital basis
         C = mc.mo_coeff
         pyscf_rdm1 = C @ dm1_mo @ C.T
-        pyscf_rdm2 = np.einsum('ai,ijkl->ajkl', C, dm2_mo)
-        pyscf_rdm2 = np.einsum('bj,ajkl->abkl', C, pyscf_rdm2)
-        pyscf_rdm2 = np.einsum('ck,abkl->abcl', C, pyscf_rdm2)
-        pyscf_rdm2 = np.einsum('dl,abcl->abcd', C, pyscf_rdm2)
+
+        # Full-space 2-RDM = mean-field product of pyscf_rdm1 + a cumulant confined to the active
+        # block. The four impurity projections are equal by symmetry, giving the 0.5 weights.
+        eri = ao2mo.restore(8, tei, norb)
+        vj, vk = scf.hf.dot_eri_dm(eri, pyscf_rdm1, hermi=1)
+        veff = vj - 0.5 * vk
+
+        mo_cas = C[:, ncore:ncore+ncas]
+        mo_imp = np.zeros_like(mo_cas)
+        mo_imp[:nimp] = mo_cas[:nimp]
+        v_cas = ao2mo.incore.general(
+            eri, (mo_imp, mo_cas, mo_cas, mo_cas), compact=False).reshape([ncas] * 4)
+        j_cas = np.einsum('pqrs,rs->pq', v_cas, rdm1_cas)
+        k_cas = np.einsum('pqrs,rq->ps', v_cas, rdm1_cas)
+        e_cumulant = (np.einsum('pqrs,pqrs->', rdm2_cas, v_cas)
+                      - np.einsum('pq,pq->', rdm1_cas, j_cas)
+                      + 0.5 * np.einsum('ps,ps->', rdm1_cas, k_cas))
 
         impurity_energy = (
             const
-            + 0.25  * np.einsum('ij,ij->', pyscf_rdm1[:nimp,:],     fock[:nimp,:] + oei[:nimp,:])
-            + 0.25  * np.einsum('ij,ij->', pyscf_rdm1[:,:nimp],     fock[:,:nimp] + oei[:,:nimp])
-            + 0.125 * np.einsum('ijkl,ijkl->', pyscf_rdm2[:nimp,:,:,:], tei[:nimp,:,:,:])
-            + 0.125 * np.einsum('ijkl,ijkl->', pyscf_rdm2[:,:nimp,:,:], tei[:,:nimp,:,:])
-            + 0.125 * np.einsum('ijkl,ijkl->', pyscf_rdm2[:,:,:nimp,:], tei[:,:,:nimp,:])
-            + 0.125 * np.einsum('ijkl,ijkl->', pyscf_rdm2[:,:,:,:nimp], tei[:,:,:,:nimp])
+            + 0.25 * np.einsum('ij,ij->', pyscf_rdm1[:nimp,:], fock[:nimp,:] + oei[:nimp,:])
+            + 0.25 * np.einsum('ij,ij->', pyscf_rdm1[:,:nimp], fock[:,:nimp] + oei[:,:nimp])
+            + 0.5  * np.einsum('ij,ij->', pyscf_rdm1[:nimp,:], veff[:nimp,:])
+            + 0.5  * e_cumulant
         )
 
     cas_results = {
@@ -252,6 +269,8 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
         'cas_select'    : cas_select,
         'selected_orbs' : selected_orbs,
     }
+    if _dmrg_solver is not None:
+        cas_results['dmrg'] = _dmrg_solver.results()
 
     return impurity_energy, pyscf_rdm1, cas_results
 
@@ -294,5 +313,7 @@ def execute(task):
         natorb_max_superset=task.get('natorb_max_superset'),
         deg_tol=task.get('deg_tol', 1e-3),
         casci_conv_tol=task.get('casci_conv_tol', 1e-10),
+        cas_solver=task.get('cas_solver', 'fci'),
+        dmrg_cas_kwargs=task.get('dmrg_cas_kwargs'),
         **task.get('casscf_kwargs', {}),
     )

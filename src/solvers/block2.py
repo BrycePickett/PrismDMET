@@ -1,5 +1,6 @@
 import numpy as np
 import os
+from pyscf import ao2mo
 from ..utils import silent_stdout, nullcontext
 
 def solve( const, oei, fock, tei, norb, nel, nimp, chempot_imp=0.0, printoutput=False,
@@ -37,7 +38,8 @@ def solve( const, oei, fock, tei, norb, nel, nimp, chempot_imp=0.0, printoutput=
         driver.initialize_system(n_sites=norb, n_elec=nel, spin=nel % 2)
 
         # Fiedler reordering reduces MPS entanglement; block2 auto-reverses it in get_1pdm/get_2pdm.
-        mpo = driver.get_qc_mpo(h1e=fock_copy, g2e=tei, iprint=0, reorder='fiedler')
+        mpo = driver.get_qc_mpo(h1e=fock_copy, g2e=ao2mo.restore(1, tei, norb),
+                                iprint=0, reorder='fiedler')
 
         ket = driver.get_random_mps(tag='gs', bond_dim=bond_dims[0], nroots=1)
         EnergyDMRG = driver.dmrg(mpo, ket, n_sweeps=n_sweeps,
@@ -53,7 +55,9 @@ def solve( const, oei, fock, tei, norb, nel, nimp, chempot_imp=0.0, printoutput=
 
     impurity_energy = const
     impurity_energy += 0.5 * np.einsum('ij,ij->', rdm1[:nimp,:], oei[:nimp,:] + fock[:nimp,:])
-    impurity_energy += 0.5 * np.einsum('ijkl,ijkl->', rdm2[:nimp,:,:,:], tei[:nimp,:,:,:])
+    # dmet_tei is eightfold-packed; the impurity energy contracts over all four indices.
+    impurity_energy += 0.5 * np.einsum('ijkl,ijkl->', rdm2[:nimp,:,:,:],
+                                       ao2mo.restore(1, tei, norb)[:nimp,:,:,:])
 
     dmrg_res = {
         'energy'           : float(EnergyDMRG),
