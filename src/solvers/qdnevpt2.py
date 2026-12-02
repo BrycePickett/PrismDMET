@@ -39,6 +39,7 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
           cas_spin=None, cas_spin_shift=0.2,
           natorb_occ_thresh=0.02, natorb_max_superset=None,
           deg_tol=1e-3, casci_conv_tol=1e-10,
+          ref_mo=None, mo_guess=None,
           printoutput=True):
     '''Run SA-CASSCF + QD-NEVPT2 via Prism on the DMET embedding cluster. Returns (e_tot, e_corr, None, mc, nevpt_obj).'''
     _check_prism()
@@ -85,7 +86,11 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
         mf.verbose   = 4 if printoutput else 0
         # Level shift opens a near-degenerate trap gap so the embedded SCF lands in one basin deterministically (default 0 = off).
         mf.level_shift = embed_level_shift
-        mf.scf(dm_guess_rhf)
+        if ref_mo is not None:
+            from .qcsolver_utils import use_reference
+            use_reference(mf, ref_mo, _spin)
+        else:
+            mf.scf(dm_guess_rhf)
         if not mf.converged:
             mf.max_cycle = 300
             mf.diis_space = 12
@@ -145,6 +150,8 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
                 print(f"qdnevpt2::solve : CAS selection by {cas_select}, "
                       f"selected {ncas} orbitals: {selected_orbs}")
 
+        if mo_guess is not None:
+            mc.mo_coeff = mo_guess
         if cas_multiseed:
             from .qcsolver_utils import multiseed_casscf
             multiseed_casscf(mc, mc.mo_coeff)
@@ -233,6 +240,8 @@ def execute(task):
         natorb_max_superset=task.get('natorb_max_superset'),
         deg_tol=task.get('deg_tol', 1e-3),
         casci_conv_tol=task.get('casci_conv_tol', 1e-10),
+        ref_mo=task.get('ref_mo'),
+        mo_guess=task.get('mo_guess'),
     )
 
     rdm1 = mc.make_rdm1()

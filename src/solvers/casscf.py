@@ -20,7 +20,7 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
           cas_spin=None, cas_spin_shift=0.2,
           natorb_occ_thresh=0.02, natorb_max_superset=None,
           deg_tol=1e-3, casci_conv_tol=1e-10,
-          cas_solver='fci', dmrg_cas_kwargs=None,
+          cas_solver='fci', dmrg_cas_kwargs=None, ref_mo=None,
           **casscf_kwargs):
     '''Solve a DMET impurity problem at the CASSCF level. Returns (impurity_energy, rdm1, cas_results).'''
     if ncas is None:
@@ -84,7 +84,11 @@ def solve(const, oei, fock, tei, norb, nel, nimp, dm_guess_rhf,
         mf._eri      = ao2mo.restore(8, tei, norb)
         # Level shift opens the near-degenerate trap gap for a deterministic embedded SCF.
         mf.level_shift = embed_level_shift
-        mf.scf(dm_guess_rhf)
+        if ref_mo is not None:
+            from .qcsolver_utils import use_reference
+            use_reference(mf, ref_mo, _spin)
+        else:
+            mf.scf(dm_guess_rhf)
         dm_loc = np.dot(np.dot(mf.mo_coeff, np.diag(mf.mo_occ)), mf.mo_coeff.T)
         if not mf.converged:
             mf.max_cycle = 300
@@ -315,5 +319,6 @@ def execute(task):
         casci_conv_tol=task.get('casci_conv_tol', 1e-10),
         cas_solver=task.get('cas_solver', 'fci'),
         dmrg_cas_kwargs=task.get('dmrg_cas_kwargs'),
+        ref_mo=task.get('ref_mo'),
         **task.get('casscf_kwargs', {}),
     )

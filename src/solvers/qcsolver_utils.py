@@ -813,3 +813,17 @@ def multiseed_rohf(mf, deg_tol=1e-3, angles=(0, 30, 60, 90), tag=''):
         mf.scf(mf.make_rdm1(best_mo, mo_occ))
     print(f"{tag}: multiseed_rohf -> best energy = {best_e:.10f} Ha")
     return mf
+
+
+def use_reference(mf, mo, spin):
+    '''Set mo as the converged reference of mf, occupied doubly, then singly, then empty.'''
+    docc = (mf.mol.nelectron - spin) // 2
+    mo_occ = np.zeros(mo.shape[1])
+    mo_occ[:docc] = 2.0
+    mo_occ[docc:docc + spin] = 1.0
+    mf.mo_coeff, mf.mo_occ = mo, mo_occ
+    dm = mf.make_rdm1(mo, mo_occ)
+    mf.e_tot = mf.energy_tot(dm)
+    mf.mo_energy = np.einsum('pi,pq,qi->i', mo, mf.get_fock(dm=dm), mo)
+    mf.converged = True
+    print(f"use_reference : embedded reference from supplied orbitals, E = {mf.e_tot:.10f}")

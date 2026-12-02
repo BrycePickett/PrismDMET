@@ -62,6 +62,7 @@ class DMET:
                   natorb_occ_thresh=0.02, natorb_max_superset=None,
                   deg_tol=1e-3, casci_conv_tol=1e-10,
                   cas_solver='fci', dmrg_cas_kwargs=None,
+                  ref_mo_coeff=None, cas_mo_coeff=None,
                   **deprecated_kwargs ):
         """Construct a DMET driver.
 
@@ -80,6 +81,10 @@ class DMET:
             cas_spin, cas_spin_shift: restrict the CAS to a target 2S.
             ao_labels: AO labels for cas_select='ao_character'/'avas'.
             natorb_occ_thresh, natorb_max_superset, deg_tol, casci_conv_tol: natorb selection tolerances.
+            ref_mo_coeff: AO coefficients (nao x norb) of orbitals spanning the embedded space, ordered
+                doubly occupied, singly occupied, virtual. The embedded reference uses them in place of
+                an embedded SCF. Get the embedded space from ``embedding_basis()``.
+            cas_mo_coeff: AO coefficients (nao x norb) of the starting orbitals of the embedded CASSCF.
 
         Per-fragment and solver control:
             fragment_methods: {index: 'RHF'} to solve one fragment at RHF (replaces the
@@ -166,6 +171,8 @@ class DMET:
         self.casci_conv_tol      = casci_conv_tol       # natorb superset CASCI fcisolver.conv_tol
         self.cas_solver          = cas_solver           # 'fci' or 'dmrg' (Block2 as the CAS solver)
         self.dmrg_cas_kwargs     = dmrg_cas_kwargs or {}
+        self.ref_mo_coeff        = ref_mo_coeff
+        self.cas_mo_coeff        = cas_mo_coeff
         self.cas_results   = []   # populated by doexact() when method='CASSCF'
         self.dmrg_kwargs   = dmrg_kwargs or {}
         self.dmrg_results  = []   # populated by doexact() when method='DMRG'
@@ -356,6 +363,8 @@ class DMET:
         if self.method == 'QD-NEVPT2' and self.sa_nstates < 2:
             raise ValueError(
                 "method='QD-NEVPT2' requires sa_nstates >= 2 for state-averaging.")
+
+        self._validate_orbital_options()
 
         if self.cas_select in ('ao_character', 'avas') and self.ao_labels is None:
             raise ValueError(
@@ -756,6 +765,12 @@ class DMET:
                 'use_density_fit'      : self.ints.use_density_fit,
                 'df_auxbasis'          : self.ints.df_auxbasis,
             }
+        ao2eo = self.ints.ao2loc @ loc_2_dmet[:, :norb_in_imp]
+        self._validate_orbital_options()
+        ref_mo = self._project_to_embedded(self.ref_mo_coeff, ao2eo, 'ref_mo_coeff')
+        cas_mo = self._project_to_embedded(self.cas_mo_coeff, ao2eo, 'cas_mo_coeff')
+        if cas_mo is not None:
+            mo_guess = cas_mo
         return {
             'counter'           : counter,
             'method'            : method_key,
@@ -785,7 +800,8 @@ class DMET:
             # or analyse embedded orbitals in the AO basis. Previously gated on avas-like selectors,
             # which left no route to either. Cost is one matmul plus a Mole dump.
             'ao_mol_dumps'      : self.ints.mol.dumps(),
-            'ao2eo'             : self.ints.ao2loc @ loc_2_dmet[:, :norb_in_imp],
+            'ao2eo'             : ao2eo,
+            'ref_mo'            : ref_mo,
             'avas_threshold'    : self.avas_threshold,
             'spade_gap_tol'     : self.spade_gap_tol,
             'spade_n_fallback'  : self.spade_n_fallback,
@@ -815,6 +831,40 @@ class DMET:
             'allow_solver_fallback' : self.allow_solver_fallback,
             **_dft_mol_info,
         }
+
+    def _validate_orbital_options(self):
+        if self.ref_mo_coeff is not None or self.cas_mo_coeff is not None:
+            if self.method not in ('CASSCF', 'QD-NEVPT2'):
+                raise ValueError(
+                    f"ref_mo_coeff and cas_mo_coeff require method 'CASSCF' or 'QD-NEVPT2', "
+                    f"got '{self.method}'.")
+            if len(self.fragments) != 1:
+                raise ValueError("ref_mo_coeff and cas_mo_coeff require a single fragment.")
+        if self.ref_mo_coeff is not None and (self.rohf_stability or self.rohf_multiseed
+                                              or self.embed_level_shift != 0.0):
+            raise ValueError(
+                "ref_mo_coeff cannot be combined with rohf_stability, rohf_multiseed or "
+                "embed_level_shift, which replace the reference orbitals.")
+        if self.cas_mo_coeff is not None and self.cas_multiseed:
+            raise ValueError(
+                "cas_mo_coeff cannot be combined with cas_multiseed, which replaces the starting "
+                "orbitals.")
+
+    def _project_to_embedded(self, mo_ao, ao2eo, name):
+        if mo_ao is None:
+            return None
+        mo_ao = np.asarray(mo_ao)
+        if mo_ao.shape != ao2eo.shape:
+            raise ValueError(
+                f"{name} has shape {mo_ao.shape}; the embedded space needs {ao2eo.shape} "
+                f"(nao x norb). Build it from embedding_basis().")
+        mo = ao2eo.T @ self.ints.mol.intor_symmetric('int1e_ovlp') @ mo_ao
+        err = np.abs(mo.T @ mo - np.eye(mo.shape[1])).max()
+        if err > 1e-6:
+            raise ValueError(
+                f"{name} is not an orthonormal basis of the embedded space (max error {err:.2e}). "
+                f"Build it from embedding_basis().")
+        return mo
 
     def _run_fragment_sequential(self, task):
         result = SolverDispatcher.execute(task)
@@ -1375,6 +1425,20 @@ class DMET:
         else:
             raise ValueError( f"dump_ntos: unknown fmt='{fmt}'. Use 'molden' or 'cube'." )
         return weights, C_hole, C_particle
+
+    def embedding_basis( self, impnumber=0 ):
+        """AO coefficients (nao x norb) of the embedded orbitals (impurity plus bath) of a fragment.
+
+        The same basis ``oneshot`` builds, computed from the mean-field 1-RDM without the
+        embedded integrals.
+        """
+        one_rdm = self.helper.construct1RDM_loc( self.doSCF, self.umat )
+        impurity_orbs = np.abs( self.fragments[impnumber] )
+        num_imp_orbs = int( np.sum( impurity_orbs ) )
+        bath_request = num_imp_orbs if self.num_bath_orbs is None else self.num_bath_orbs[impnumber]
+        num_bath, loc_2_dmet, _ = self.helper.constructbath(
+            one_rdm, impurity_orbs, bath_request, threshold=self.bath_tol )
+        return self.ints.ao2loc @ loc_2_dmet[:, :num_imp_orbs + num_bath]
 
     def onedm_solution_rhf(self):
         return self.helper.construct1RDM_loc( self.doSCF, self.umat )
